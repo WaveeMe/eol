@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Эол — анимация голоса, студийная серия</title>
+<meta name="claude:search" content="Интерактивный эскиз анимации голосового ассистента на настоящих WebGL-шейдерах: десять круговых вариантов, состояния «ты говоришь», «думаю», «ассистент говорит», таймер. Есть симуляция голоса, ползунок и проигрывание своего аудиофайла. Стиль близок к голосовым режимам ChatGPT и Siri, с мотивом ветра и вихря.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{background:#0b0d12;color:#e8eaf0;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;padding:12px;max-width:760px;margin:auto}
+h1{font-size:18px;margin:4px 0 10px;font-weight:600}
+#stage{position:relative;border-radius:18px;overflow:hidden;background:#04050a;aspect-ratio:1/1;max-height:62vh;width:100%;margin:auto}
+#stage.game{background:linear-gradient(160deg,#3b2a1a 0%,#1c3b2b 45%,#0e1a33 100%)}
+#stage.game::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,rgba(255,255,255,.05) 0 2px,transparent 2px 46px),repeating-linear-gradient(0deg,rgba(255,255,255,.04) 0 2px,transparent 2px 46px)}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#lbl{position:absolute;left:0;right:0;bottom:12px;text-align:center;font-size:14px;color:#cfd5e6;text-shadow:0 1px 6px #000}
+#fps{position:absolute;right:10px;top:8px;font-size:11px;color:#8d96ad}
+#err{position:absolute;left:8px;top:8px;right:60px;font:11px monospace;color:#ff8a8a;white-space:pre-wrap}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+.row b{width:100%;font-size:12px;color:#8d96ad;font-weight:500}
+button{flex:1 1 auto;min-height:44px;padding:8px 12px;border-radius:12px;border:1px solid #2a3042;background:#141826;color:#e8eaf0;font:inherit;cursor:pointer}
+button.on{background:#2b3a6b;border-color:#6d86ff}
+input[type=range]{width:100%;height:36px}
+.note{margin-top:12px;padding:12px;border-radius:12px;background:#10131d;font-size:13px;color:#b8c0d4}
+.note b{color:#e8eaf0}
+label.file{flex:1 1 auto;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:12px;border:1px dashed #3a4260;cursor:pointer;padding:0 10px}
+label.file input{display:none}
+</style>
+</head>
+<body>
+<h1>Эол — анимация голоса</h1>
+<div id="stage"><canvas id="c"></canvas><div id="lbl"></div><div id="fps"></div><div id="err"></div></div>
+<div class="row"><b>Состояние</b>
+ <button data-s="idle">Тишина</button>
+ <button data-s="listening" class="on">Ты говоришь</button>
+ <button data-s="thinking">Думаю</button>
+ <button data-s="speaking">Эол говорит</button>
+ <button data-s="alarm">Таймер</button>
+</div>
+<div class="row" id="vrow"><b>Вариант</b></div>
+<div class="row"><b>Источник уровня голоса</b>
+ <button data-src="sim" class="on">Симуляция речи</button>
+ <button data-src="slider">Ползунок</button>
+ <button data-src="file">Свой аудиофайл</button>
+</div>
+<div class="row" id="sliderRow" hidden><input id="sl" type="range" min="0" max="100" value="40"></div>
+<div class="row" id="fileRow" hidden>
+ <label class="file">Выбрать аудио<input id="fi" type="file" accept="audio/*"></label>
+ <button id="play">▶ Играть / стоп</button>
+</div>
+<div class="row"><b>Прочее</b>
+ <button id="bg">Фон: тёмный / «игра»</button>
+ <button id="cap">Кадров: 60</button>
+ <button id="res">Разрешение: 1×</button>
+</div>
+<audio id="au" hidden></audio>
+<div class="note" id="note"></div>
+<div class="note">Микрофон в самой странице браузер не даёт (песочница), поэтому уровень берётся из симуляции, ползунка или аудиофайла. В Эоле источник — уровень микрофона (ты говоришь) и уровень TTS (Эол говорит). Все варианты — один фрагментный шейдер на весь экран, в Qt переносится через QOpenGL или QRhi.</div>
+<script>
+const SHADERS=/*SHADERS*/[];
+const $=id=>document.getElementById(id);
+const Q=new URLSearchParams(location.search);
+const cv=$('c');
+const gl=cv.getContext('webgl2',{premultipliedAlpha:true,alpha:true,antialias:false,preserveDrawingBuffer:Q.has('still')});
+if(!gl){$('err').textContent='WebGL2 недоступен'}
+const PRE=`#version 300 es
+precision highp float;
+uniform vec2 uRes;      // размер в пикселях
+uniform float uTime;    // секунды
+uniform float uLevel;   // быстрый уровень голоса 0..1 (атака быстрая, спад медленный)
+uniform float uLevelSlow;// медленная огибающая 0..1
+uniform vec4 uState;    // веса состояний: x=слушаю(ты), y=думаю, z=Эол говорит, w=таймер; всё 0 = тишина
+uniform vec3 uCol;      // основной цвет состояния (плавно перетекает)
+uniform vec3 uCol2;     // второй цвет состояния
+uniform float uSeed;
+out vec4 fragColor;
+`;
+const VS=`#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`;
+const progs=[];
+function compile(src,type){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s}
+function build(i){
+ if(progs[i])return progs[i];
+ try{
+  const p=gl.createProgram();gl.attachShader(p,compile(VS,gl.VERTEX_SHADER));gl.attachShader(p,compile(PRE+SHADERS[i].src,gl.FRAGMENT_SHADER));gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
+  const u={};for(const n of ['uRes','uTime','uLevel','uLevelSlow','uState','uCol','uCol2','uSeed'])u[n]=gl.getUniformLocation(p,n);
+  progs[i]={p,u};
+ }catch(e){progs[i]={err:String(e.message||e)}}
+ return progs[i];
+}
+const ST={
+ idle:     {w:[0,0,0,0],c:[.55,.62,.80],c2:[.40,.45,.65],txt:''},
+ listening:{w:[1,0,0,0],c:[.10,.89,.82],c2:[.16,.36,1.0],txt:'Слушаю…'},
+ thinking: {w:[0,1,0,0],c:[.69,.55,1.0],c2:[1.0,.50,.78],txt:'Думаю…'},
+ speaking: {w:[0,0,1,0],c:[1.0,.54,.12],c2:[1.0,.24,.35],txt:'Эол говорит'},
+ alarm:    {w:[0,0,0,1],c:[1.0,.35,.35],c2:[1.0,.70,.30],txt:'Звонит таймер'}
+};
+const NAMES=['idle','listening','thinking','speaking','alarm'];
+let state=Q.get('s')||'listening',vi=Math.max(0,Math.min(SHADERS.length-1,(+Q.get('v')||1)-1)),src='sim',cap60=true,resScale=1;
+const cur={w:[0,0,0,0],c:[.3,.9,.9],c2:[.4,.5,1]};
+let lv=0,lvSlow=0,T=0,last=performance.now(),frames=0,fpsT=0;
+const still=Q.has('still');
+if(still){state=Q.get('s')||'listening';const S=ST[state];cur.w=S.w.slice();cur.c=S.c.slice();cur.c2=S.c2.slice();}
+const sim={next:0,talk:false,amp:.7,ph:0};
+function simLevel(dt){
+ sim.next-=dt;
+ if(sim.next<=0){sim.talk=!sim.talk||Math.random()<.15?!sim.talk:sim.talk;sim.next=sim.talk?.5+Math.random()*1.3:.25+Math.random()*.6;sim.amp=.35+Math.random()*.65}
+ if(!sim.talk)return 0;
+ sim.ph+=dt*(state==='listening'?3.4:4.4)*6.283;
+ return Math.min(1,Math.abs(Math.sin(sim.ph*.5))*sim.amp*(.8+.2*Math.sin(T*9)));
+}
+let ac,an,buf;
+$('fi').onchange=e=>{const f=e.target.files[0];if(!f)return;$('au').src=URL.createObjectURL(f);
+ if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=512;buf=new Uint8Array(an.fftSize);const s=ac.createMediaElementSource($('au'));s.connect(an);an.connect(ac.destination)}};
+$('play').onclick=()=>{const a=$('au');if(!a.src)return;ac&&ac.resume();a.paused?a.play().catch(()=>{}):a.pause()};
+function fileLevel(){if(!an||$('au').paused)return 0;an.getByteTimeDomainData(buf);let s=0;for(const v of buf){const x=(v-128)/128;s+=x*x}return Math.min(1,Math.sqrt(s/buf.length)*3.2)}
+function rawLevel(dt){
+ if(state==='idle')return 0;
+ if(state==='thinking')return .3+.2*Math.sin(T*3);
+ if(state==='alarm')return Math.sin(T*12.57)>0?.8:.15;
+ if(src==='slider')return $('sl').value/100*(.85+.15*Math.sin(T*17));
+ if(src==='file')return fileLevel();
+ return simLevel(dt);
+}
+const vao=gl&&gl.createVertexArray();
+function size(){const r=cv.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2)*resScale;const w=Math.max(2,Math.round(r.width*d)),h=Math.max(2,Math.round(r.height*d));if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}}
+function draw(){
+ size();gl.viewport(0,0,cv.width,cv.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+ const pr=build(vi);if(pr.err){$('err').textContent=SHADERS[vi].id+': '+pr.err;return}$('err').textContent='';
+ gl.useProgram(pr.p);const u=pr.u;
+ gl.uniform2f(u.uRes,cv.width,cv.height);gl.uniform1f(u.uTime,T);gl.uniform1f(u.uLevel,lv);gl.uniform1f(u.uLevelSlow,lvSlow);
+ gl.uniform4fv(u.uState,cur.w);gl.uniform3fv(u.uCol,cur.c);gl.uniform3fv(u.uCol2,cur.c2);gl.uniform1f(u.uSeed,vi*7.31);
+ gl.bindVertexArray(vao);gl.drawArrays(gl.TRIANGLES,0,3);
+}
+function frame(now){
+ requestAnimationFrame(frame);
+ let dt=(now-last)/1000;
+ if(!cap60&&dt<1/30-.002)return;
+ last=now;dt=Math.min(dt,.1);T+=dt;
+ const S=ST[state],k=1-Math.exp(-dt*5);
+ for(let i=0;i<4;i++)cur.w[i]+=(S.w[i]-cur.w[i])*k;
+ for(let i=0;i<3;i++){cur.c[i]+=(S.c[i]-cur.c[i])*k;cur.c2[i]+=(S.c2[i]-cur.c2[i])*k}
+ const raw=rawLevel(dt);
+ lv+=(raw-lv)*(1-Math.exp(-dt*(raw>lv?28:7)));lvSlow+=(lv-lvSlow)*(1-Math.exp(-dt*1.5));
+ draw();
+ frames++;fpsT+=dt;if(fpsT>=1){$('fps').textContent=Math.round(frames/fpsT)+' fps';frames=0;fpsT=0}
+}
+function setNote(){$('note').innerHTML='<b>'+SHADERS[vi].title+'.</b> '+SHADERS[vi].desc}
+function setLbl(){$('lbl').textContent=ST[state].txt}
+const vrow=$('vrow');
+SHADERS.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+' · '+s.title;b.dataset.i=i;if(i===vi)b.className='on';b.onclick=()=>{vi=i;[...vrow.querySelectorAll('button')].forEach(x=>x.classList.toggle('on',x===b));setNote()};vrow.appendChild(b)});
+document.querySelectorAll('[data-s]').forEach(b=>{b.classList.toggle('on',b.dataset.s===state);b.onclick=()=>{state=b.dataset.s;document.querySelectorAll('[data-s]').forEach(x=>x.classList.toggle('on',x===b));setLbl()}});
+document.querySelectorAll('[data-src]').forEach(b=>b.onclick=()=>{src=b.dataset.src;document.querySelectorAll('[data-src]').forEach(x=>x.classList.toggle('on',x===b));$('sliderRow').hidden=src!=='slider';$('fileRow').hidden=src!=='file'});
+$('bg').onclick=()=>{$('stage').classList.toggle('game')};
+$('cap').onclick=()=>{cap60=!cap60;$('cap').textContent='Кадров: '+(cap60?60:30)};
+$('res').onclick=()=>{resScale=resScale===1?.6:1;$('res').textContent='Разрешение: '+(resScale===1?'1×':'0.6×')};
+setNote();setLbl();
+if(Q.get('bg')==='game')$('stage').classList.add('game');
+if(still){ // детерминированный кадр для скриншотов: t, lv фиксированы
+ T=+Q.get('t')||3;lv=lvSlow=+(Q.get('lv')||.5);
+ window.__ready=false;requestAnimationFrame(()=>{draw();draw();window.__ready=true});
+}else requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,85 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#222}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas><div id="err" style="color:#f88;font:12px monospace;white-space:pre"></div>
+<script src="../src/lib.js"></script>
+<script>
+const Q=new URLSearchParams(location.search);
+const L=EolLib,cv=document.getElementById('c'),g=cv.getContext('2d');
+const sheet=Q.get('sheet')||'orb',bgk=Q.get('bg')||'dark';
+const PSTATES=['listening','thinking','searching','speaking','success','pending_send','alarm'];
+function fillBg(g,x,y,w,h,kind){
+  g.save();g.beginPath();g.rect(x,y,w,h);g.clip();
+  if(kind==='white'){g.fillStyle='#fff';g.fillRect(x,y,w,h);g.fillStyle='#eef0f4';for(let i=0;i<5;i++)g.fillRect(x+20+i*(w/5),y+h*.2,w/6,h*.3);g.fillStyle='#222';g.fillRect(x+20,y+20,w*.4,10);}
+  else if(kind==='game'){const gr=g.createLinearGradient(x,y,x+w,y+h);gr.addColorStop(0,'#3b2a1a');gr.addColorStop(.5,'#1c4b3b');gr.addColorStop(1,'#101a45');g.fillStyle=gr;g.fillRect(x,y,w,h);
+    for(let i=0;i<14;i++){g.fillStyle='hsla('+(i*40)+',80%,55%,.35)';g.fillRect(x+(i*73)%w,y+(i*41)%h,30+i*6,12+i*3);}}
+  else{g.fillStyle='#0b0d12';g.fillRect(x,y,w,h);const gr=g.createRadialGradient(x+w*.3,y+h*.3,0,x+w*.3,y+h*.3,w*.6);gr.addColorStop(0,'#1d3a8a');gr.addColorStop(1,'#0b0d12');g.fillStyle=gr;g.fillRect(x,y,w,h);g.strokeStyle='#ffffff14';for(let i=0;i<w;i+=24){g.beginPath();g.moveTo(x+i,y);g.lineTo(x+i,y+h);g.stroke();}}
+  g.restore();
+}
+function lab(t,x,y,c){g.font='11px monospace';g.fillStyle=c||'#9ab';g.fillText(t,x,y);}
+function mkM(state,lv,t,extra){return Object.assign({state,level:lv,t,dt:.016,stateT:t,success:{t:Math.min(1,t/1.7)},pending:{remaining:3.2,total:5},bg:{luma:bgk==='white'?.95:.1}},extra||{});}
+function orbSheet(){
+  const looks=(Q.get('looks')||'glass').split(','),levels=(Q.get('lv')||'0,.5,1').split(',').map(Number),S=+(Q.get('size')||100),cell=S*2+10,t=+(Q.get('t')||3.1);
+  const states=Q.get('states')?Q.get('states').split(','):PSTATES;
+  const dpr=+(Q.get('dpr')||2);
+  cv.width=cell*levels.length*looks.length;cv.height=cell*states.length;
+  fillBg(g,0,0,cv.width,cv.height,bgk);
+  let ci=0;
+  for(const look of looks){const orb=L.createOrb({size:S,look,dpr});if(!orb){document.getElementById('err').textContent='no webgl';return;}
+    states.forEach((s,ri)=>levels.forEach((lv,li)=>{
+      orb.render(mkM(s,lv,t),{snap:true});
+      const x=(ci*levels.length+li)*cell,y=ri*cell;
+      g.drawImage(orb.canvas,x+5,y+5,S*2,S*2);
+      lab(look+' '+s+' '+lv,x+4,y+12,bgk==='white'?'#456':'#9ab');
+    }));ci++;}
+}
+function bodyLayer(W,H,dpr,b,theme){
+  const c=document.createElement('canvas');c.width=W*dpr;c.height=H*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);
+  L.shadow(x,b,{y:16,blur:40,alpha:.5});
+  const gr=x.createLinearGradient(b.x,b.y,b.x,b.y+b.h);
+  if(theme==='light'){gr.addColorStop(0,'#fff');gr.addColorStop(1,'#f1f3f8');}else{gr.addColorStop(0,'#1d212c');gr.addColorStop(1,'#12151d');}
+  x.fillStyle=gr;x.beginPath();L.roundRect(x,b.x,b.y,b.w,b.h,b.r);x.fill();
+  x.strokeStyle=theme==='light'?'rgba(0,0,0,.08)':'rgba(255,255,255,.1)';x.lineWidth=1;x.beginPath();L.roundRect(x,b.x+.5,b.y+.5,b.w-1,b.h-1,b.r);x.stroke();
+  const fg=theme==='light'?'#14161c':'#f2f4f8';
+  L.icons.draw(x,'spark',b.x+22,b.y+24,26,'#ff9a4a',1.8);
+  const lines=L.text.wrap(x,'Двести четыре. Если нужно, могу записать это в заметки и поставить напоминание на вечер.','500 19px '+L.FONT.ui,b.w-110,3);
+  L.text.revealLines(x,lines,b.x+64,b.y+40,28,999,{font:'500 19px '+L.FONT.ui,color:fg});
+  x.font='13px '+L.FONT.ui;x.fillStyle=theme==='light'?'#566':'#8a93a6';x.fillText('Сколько будет двенадцать умножить на семнадцать',b.x+64,b.y+b.h-18);
+  return c;
+}
+function revealSheet(){
+  const style=Q.get('style')||'morph',ps=(Q.get('p')||'.1,.3,.5,.7,1').split(',').map(Number),dpr=+(Q.get('dpr')||1),scale=.5;
+  const W=760,H=440,cw=W*scale,ch=H*scale,wind=Q.get('wind')||'right',qt=Q.get('qt')==='1';
+  cv.width=cw*ps.length;cv.height=ch*2;
+  const theme=bgk==='white'?'light':'dark';
+  const b={x:100,y:262,w:560,h:130,r:22};
+  const layer=bodyLayer(W,H,dpr,b,theme);
+  ['in','out'].forEach((dir,ri)=>ps.forEach((p,ci)=>{
+    const sc=document.createElement('canvas');sc.width=W*dpr;sc.height=H*dpr;const sx=sc.getContext('2d');sx.scale(dpr,dpr);
+    L.reveal.compose(sx,layer,b,style,p,dir,{W,H,windDir:wind,accent:[90,170,255],dpr,qtSafe:qt,light:bgk==='white'});
+    const x=ci*cw,y=ri*ch;fillBg(g,x,y,cw,ch,bgk);g.drawImage(sc,x,y,cw,ch);lab(style+' '+dir+' p='+p,x+4,y+12,bgk==='white'?'#456':'#9ab');
+  }));
+}
+function revealZoom(){ // крупные кадры: только область тела, 1:1
+  const style=Q.get('style')||'morph',ps=(Q.get('p')||'.1,.3,.5,.7,1').split(',').map(Number),dir=Q.get('dir')||'in',dpr=1;
+  const W=760,H=440,wind=Q.get('wind')||'right';
+  const b={x:100,y:262,w:560,h:130,r:22};const theme=bgk==='white'?'light':'dark';
+  const layer=bodyLayer(W,H,dpr,b,theme);
+  const cw=760,ch=200,y0=215;cv.width=cw;cv.height=ch*ps.length;
+  ps.forEach((p,i)=>{const sc=document.createElement('canvas');sc.width=W;sc.height=H;const sx=sc.getContext('2d');
+    L.reveal.compose(sx,layer,b,style,p,dir,{W,H,windDir:wind,accent:[90,170,255],dpr,qtSafe:Q.get('qt')==='1',light:bgk==='white'});
+    fillBg(g,0,i*ch,cw,ch,bgk);g.drawImage(sc,0,y0,W,ch,0,i*ch,W,ch);lab(style+' '+dir+' p='+p,4,i*ch+12);});
+}
+function selfTest(){
+  const out=[];const {springEase,Spring,easeOutBack,clamp}=L;
+  out.push('spring(1)='+springEase(1,.6,14)+' max='+Math.max(...[...Array(100)].map((_,i)=>springEase(i/99,.6,14))).toFixed(3));
+  const sp=new L.Spring(0,180);sp.target=1;for(let i=0;i<120;i++)sp.step(.016);out.push('Spring pos='+sp.pos.toFixed(4));
+  const sp2=new L.Spring(0,300,10);sp2.target=1;for(let i=0;i<40;i++)sp2.step(.05);out.push('Spring(dt.05) pos='+sp2.pos.toFixed(4));
+  const lines=L.text.wrap(g,'Сверхдлинноеслововпоискахконцапредложения и обычные слова для проверки переноса по ширине строки','16px '+L.FONT.ui,200,4);
+  out.push(JSON.stringify(lines));
+  document.getElementById('err').textContent=out.join('\n');
+  cv.width=10;cv.height=10;
+}
+try{
+  ({orb:orbSheet,reveal:revealSheet,zoom:revealZoom,self:selfTest})[sheet]();
+}catch(e){document.getElementById('err').textContent=e.stack}
+window.__ready=true;
+</script></body></html>

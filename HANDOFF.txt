@@ -1,0 +1,282 @@
+ЭОЛ — ОПИСАНИЕ ПРОЕКТА ДЛЯ ПЕРЕДАЧИ РАБОТЫ
+==========================================
+Составлено: 2026-12-09, по коду из C:\Users\tahkb\Documents\eol (копия от 9 декабря).
+Источник правды — эта папка на ПК пользователя. Файлы docs/README_STATUS_*.md и часть
+TESTING_ON_WINDOWS.md устарели (писались до правок 8 декабря). Последний подробный журнал
+изменений — CHANGES_FOR_CLAUDE.md в корне проекта (правки от 8 декабря).
+
+
+1. ЧТО ЭТО
+----------
+Эол — офлайн голосовой ассистент для Windows 10/11 на русском языке.
+Пользователь зажимает горячую клавишу (по умолчанию ОБА Alt одновременно), говорит,
+отпускает — Эол распознаёт речь, выполняет команду или отвечает голосом.
+Всё работает локально: распознавание речи, голос и языковая модель на ПК пользователя.
+Интернет нужен только для веб-поиска, погоды и скачивания моделей при установке.
+
+Приоритеты владельца: максимальная скорость ответа и минимальная нагрузка на ПК (он
+играет в игры), русская речь, короткие ответы. Характер ассистента — спокойный, уверенный
+напарник, отвечает 1–2 словами («Готово.», «Открыл.»). Никакого «дворецкого» и «сэр».
+
+ПК владельца: Windows 11, Python 3.12 (.venv), RTX 4060 8 ГБ, Ollama локально.
+
+
+2. ПОТОК ДАННЫХ (как обрабатывается одна фраза)
+-----------------------------------------------
+  Горячая клавиша (eol/input/hotkey.py)
+     ↓ нажатие: прогрев моделей (_on_warmup), звук «ветра», старт записи
+  Запись микрофона (eol/audio/recorder.py, 16 кГц моно)
+     ↓ отпускание клавиши
+  STT — распознавание речи GigaAM v2 CTC, ONNX, CPU (eol/audio/stt.py)
+     ↓ текст → событие "transcript"
+  Быстрый роутер (eol/brain/fast_router.py) — регулярки и правила без LLM
+     ├─ распознал команду → вызвал инструмент → ToolResult.speech озвучивается сразу
+     └─ не распознал → LLM
+  LLM через Ollama (eol/brain/llm.py), модель qwen2.5:3b, потоковый ответ + tool_calls
+     ├─ если вопрос явно про факты/цены/новости → сначала web_search, потом короткий пересказ
+     ├─ иначе модель сама вызывает инструменты (до MAX_TOOL_ROUNDS раундов)
+     └─ ответ режется на предложения по мере генерации
+  TTS — Silero v5_ru на CPU (PyTorch), очередь синтеза и воспроизведения (eol/audio/tts.py)
+     ↓ параллельно
+  Оверлей (eol/ui/overlay.py + orb.py) — капсула поверх окон: состояние, шар, текст ответа
+
+Всё связано через шину событий eol/core/events.py (bus.on / bus.emit).
+Главный класс-дирижёр — Core в main.py.
+
+Важные детали в main.py:
+  - self._epoch — номер записи. Если пользователь снова нажал клавишу во время ответа
+    (barge-in), речь мгновенно останавливается, а старая обработка отбрасывается.
+  - IdleUnloader выгружает STT/TTS после простоя (power.unload_after_s), Ollama сама
+    выгружает модель по llm.keep_alive. По нажатию клавиши всё грузится обратно в фоне.
+  - Мьютекс "Local\EolAssistant" не даёт запустить два экземпляра.
+  - Флаг запуска --no-ui: без трея и оверлея (для отладки).
+
+
+3. СОСТОЯНИЯ И СОБЫТИЯ (контракт, eol/core/contracts.py)
+--------------------------------------------------------
+Состояния (событие state_changed{state}):
+  idle, listening, thinking, searching (идёт веб-поиск), speaking, alarm, pending_send
+События шины:
+  state_changed{state}, transcript{text}, reply{text}, alarm_ring{id,kind,label},
+  alarm_stop{}, pending_send{contact,text,deadline}, hotkey_press{kind}, config_changed{}
+ToolResult(ok: bool, speech: str|None, data: dict) — что возвращает любой инструмент.
+  speech задан → озвучивается как есть, без LLM.
+  speech=None и data["results"] → (для web_search) LLM делает пересказ.
+hotkey_interceptors — список функций, которые могут «съесть» нажатие клавиши до записи
+  (погасить будильник, подтвердить отправку Telegram в игровом режиме).
+
+
+4. СТРУКТУРА ПАПОК И ФАЙЛОВ
+---------------------------
+Корень:
+  main.py              Точка входа, класс Core (весь конвейер), регистрация инструментов.
+  config.yaml          Настройки (см. раздел 5). Рядом с exe в сборке.
+  requirements.txt     Зависимости Python.
+  install.bat / install.ps1   Установщик: Python 3.11/3.12, .venv, torch CPU, зависимости,
+                       Ollama + модель из config.yaml, модели речи. Повторный запуск безопасен.
+                       Лог — install.log.
+  run.bat              Запуск: просит права администратора (нужно для хука клавиш), поднимает
+                       ollama serve если не запущена, стартует pythonw.exe main.py (без консоли).
+  prefetch_models.py   Скачивает GigaAM (+int8) и Silero в models/. Идемпотентно.
+  build.spec           Сборка PyInstaller → dist/Eol/Eol.exe (onedir). Модели и Ollama в сборку
+                       не входят. config.yaml копируется рядом с exe.
+  pytest.ini           Настройки тестов.
+  assets/eol.ico       Иконка. tools/make_icon.py — её генератор.
+  docs/                Старые статусы этапов разработки (УСТАРЕЛИ, только для истории).
+  TESTING_ON_WINDOWS.md   Чек-лист ручной проверки на Windows (частично устарел).
+  CHANGES_FOR_CLAUDE.md   Журнал правок от 8 декабря (хоткей, оверлей, LLM, поиск, OBS, окна).
+  models/, .venv/, logs/, eol.db — создаются на ПК, в архив не входят.
+
+eol/core/ — общее ядро
+  config.py      Загрузка/сохранение config.yaml. cfg.get_path("a.b", default).
+                 UI пишет «плоские» ключи, normalize() раскладывает их по секциям
+                 (таблица FLAT_TO_NESTED). Новую настройку из UI добавлять туда.
+                 ROOT = папка exe в сборке или корень проекта. resource_path() — данные внутри сборки.
+                 save_config() сохраняет атомарно и шлёт config_changed (Core применяет на лету).
+  contracts.py   Состояния, события, ToolResult, hotkey_interceptors. Менять осторожно.
+  events.py      Потокобезопасная шина событий bus.
+  idle.py        Выгрузка моделей после простоя (один таймер, без опроса).
+  profiler.py    Замеры задержек по этапам; включается debug.profile: true → logs/latency.log.
+
+eol/input/
+  hotkey.py      HotkeyStateMachine (чистая логика: hold / toggle / hybrid, порог удержания,
+                 автостоп записи через 60 с) + HotkeyListener (привязка к ОС).
+                 Для "both alt" глобальный хук НЕ ставится: опрос GetAsyncKeyState каждые 20 мс
+                 (это убрало зависания клавиатуры). Для остальных клавиш — библиотека keyboard.
+                 rebind() — смена клавиши на лету, capture_key() — захват клавиши в настройках.
+
+eol/audio/
+  recorder.py    Микрофон через sounddevice. audio.keep_mic_open — держать поток открытым.
+  stt.py         GigaAM v2 CTC через onnx-asr (запасной путь: свой лог-мел + ONNX). load/unload.
+  tts.py         Silero v5_ru (запасная v4_ru), голос tts.speaker. Очередь, отдельные потоки
+                 синтеза и проигрывания, кэш фраз, прогрев «да» при загрузке, stop() для barge-in.
+                 say(), say_sentences(генератор), wait(), is_speaking().
+  postfx.py      Лёгкая обработка голоса (теплота, «воздух», комната) на numpy.
+  sounds.py      Звуки «ветра» начала/конца записи (генерируются numpy, winsound в памяти).
+  sounds/        wind_start.wav, wind_end.wav.
+
+eol/brain/
+  fast_router.py Быстрые команды без LLM: парсинг русских чисел и длительностей, громкость
+                 (+10/-10/выше/ниже), таймеры, время/дата, GPU/CPU, OBS, окна, Telegram
+                 («напиши Саше в тг ...», «прочитай телеграм»). Также использует fast_patterns,
+                 заданные в декораторах @tool. route(text) → ToolResult | None.
+  llm.py         Клиент Ollama (/api/chat, stream). Нарезка на предложения (SentenceSplitter,
+                 first_chunk_min_chars для быстрого первого звука), вырезание <think>,
+                 очистка от китайских иероглифов/тегов/JSON (clean_text), восстановление
+                 tool-call'ов, которые модель написала текстом, пред-поиск (_presearch_query),
+                 пересказ результатов поиска (_summarize, с проверкой выдуманных чисел),
+                 warmup(), localhost→127.0.0.1 (иначе +2 с на Windows из-за IPv6).
+  prompts.py     Системный промпт (PERSONA), промпт пересказа поиска (SEARCH_PERSONA),
+                 факты о пользователе из памяти, /no_think.
+  context.py     Краткосрочная история диалога (последние 6 записей, сброс после тишины).
+  phrases.py     Готовые короткие фразы («Не понял», ошибки) и время словами.
+
+eol/tools/ — инструменты (каждый регистрируется декоратором @tool в registry.py)
+  registry.py    @tool(name, description, params_schema, fast_patterns), get_all(), call().
+                 Исключение в инструменте не роняет Эола → «Не вышло.»
+  apps.py        open_target / close_app / add_shortcut: программы, папки, сайты, ярлыки
+                 пользователя (таблица shortcuts в SQLite), нечёткий поиск (rapidfuzz), алиасы.
+  windows.py     window_minimize / window_focus / window_close (Win32, алиасы «обс», «хром»,
+                 «дискорд»…; поиск по заголовку и exe).
+  system.py      set_volume, change_volume, mute (pycaw), power (выкл/перезагрузка/сон/блок —
+                 выполняется после того, как Эол договорит), get_time, get_date,
+                 gpu_temp / gpu_load / gpu_memory (nvidia-smi), cpu_load (psutil),
+                 автозапуск через Планировщик задач (enable_autostart / disable_autostart).
+  timers.py      Напоминания, таймеры, будильники (APScheduler + таблица eol_timers),
+                 переживают перезапуск, мелодия будильника генерируется в коде.
+  wake.py        Пробуждение ПК из сна под будильник (задача планировщика WakeToRun + powercfg).
+  media.py       Медиа-клавиши (пауза/следующий/предыдущий), play_music — открывает
+                 плейлист YouTube Music (MUSIC_URL).
+  web.py         open_website и web_search. Поиск без API-ключей: русская Википедия,
+                 Bing News RSS, Google News RSS, курсы ЦБ РФ, CoinGecko. DuckDuckGo отключён
+                 (капча). Параллельные запросы, общий таймаут 3.5 с, кэш. needs_search() решает,
+                 нужен ли поиск, followup_search() — уточняющие вопросы («а когда он родился?»).
+                 Браузер открывается только для YouTube или если явно попросили.
+  weather.py     Погода через Open-Meteo (без ключа).
+  memory_tools.py  remember / recall / forget — долговременные факты (таблица facts).
+  obs.py         obs_start_recording / obs_stop_recording / obs_pause_recording.
+                 Свой клиент OBS WebSocket v5; запасные пути — хоткей OBS или запуск
+                 obs64.exe --startrecording.
+
+eol/telegram/ — Telegram без API, через окно Telegram Desktop
+  desktop_automation.py  Поиск окна, фокус, Ctrl+F → контакт → вставка текста → Enter,
+                 через SendInput (не зависит от раскладки). Самое хрупкое место:
+                 ломается при изменениях интерфейса Telegram.
+  notifications.py  Чтение уведомлений Windows от Telegram (winsdk), буфер ~50 в ОЗУ.
+  inbox.py       Последний отправитель, чтение входящих, нормализация имён («Саше» → «Саша»).
+  game_detect.py Игровой режим (полноэкранный D3D) — сообщения не отправляются сразу.
+  pending.py     В игре сообщение ждёт короткого нажатия клавиши, через 5 минут отменяется.
+  tools.py       Инструменты tg_send / tg_read / tg_cancel.
+  __init__.py    start() / stop() слушателя уведомлений.
+
+eol/storage/
+  db.py          SQLite eol.db рядом с программой; модули создают свои таблицы через get_conn().
+
+eol/ui/ — интерфейс на PySide6
+  tray.py        Иконка в трее, меню (Настройки, Ярлыки, Мастер, Выход), run_ui() — точка входа UI.
+  overlay.py     Капсула поверх окон (не перехватывает мышь): шар слева, текст справа,
+                 подстройка размера, отсчёт отправки Telegram, будильник, задержка скрытия
+                 ui.overlay_linger_s для продолжения диалога.
+  reveal.py      Анимация появления/исчезания капсулы («ветряная нить»).
+  orb.py         Шар голоса. По умолчанию OrbFBO: GLSL рендерится в offscreen-буфер и рисуется
+                 через QPainter (иначе на Windows вокруг шара чёрный квадрат). OrbGL — прямой
+                 QOpenGLWidget, OrbSimple — без OpenGL. Переменная окружения EOL_ORB=simple|gl.
+                 Float-uniform'ы задаются через glUniform1f (в PySide6 setUniformValue ломается).
+  orb_shader.py  Код шейдера «Стеклянный шторм».
+  settings.py    Окно настроек: «Общие» (клавиша, режим, микрофон, голос, модель, позиция,
+                 задержка скрытия, консоль, автозапуск) и «Ярлыки».
+  shortcut_editor.py  Диалог добавления ярлыка.
+  wizard.py      Мастер первого запуска: приветствие, микрофон, голос, клавиша, оверлей,
+                 модели, Telegram, пробуждение, автозапуск, готово.
+  _compat.py     Мост шины событий в Qt-поток (BusBridge), безопасные импорты.
+
+tests/ — около 300 тестов pytest (с параметризацией ~375). Windows API, сеть и Ollama мокаются;
+  conftest.py не даёт тестам трогать настоящие окна.
+
+
+5. CONFIG.YAML (основные ключи)
+-------------------------------
+hotkey.key               "both alt" (оба Alt). Можно "right alt", "f13" и т.п.
+hotkey.mode              hold (держать) / toggle (нажал-нажал) / hybrid
+hotkey.hold_threshold_ms 300 — граница короткого нажатия и удержания
+hotkey.toggle_autostop_s 60 — автостоп записи в toggle
+hotkey.suppress          false — не глушить клавишу для других программ
+audio.input_device       номер микрофона sounddevice (null — системный)
+audio.output_device      устройство вывода (null — системное)
+audio.keep_mic_open      true — микрофон открыт заранее (быстрее старт)
+stt.model_dir / provider / quantization / threads   GigaAM: models/gigaam, cpu, int8, 4 потока
+tts.model / speaker      v5_ru / eugene (в UI на выбор aidar и eugene)
+tts.fx.*                 параметры постобработки голоса
+tts.sample_rate / threads / model_dir
+llm.host                 http://127.0.0.1:11434 (именно 127.0.0.1, не localhost)
+llm.model                qwen2.5:3b
+llm.think                false (не включать для qwen3 — ответы по 10 с)
+llm.keep_alive           15m — сколько Ollama держит модель в VRAM
+llm.num_ctx / num_predict / temperature / first_chunk_min_chars
+ui.overlay_position      bottom_center и др.
+ui.overlay_linger_s      10 — сколько капсула висит после ответа
+sounds.enabled           звуки начала/конца записи
+power.unload_after_s     900 — выгрузка STT/TTS после простоя
+debug.profile            замеры задержек в logs/latency.log
+debug.show_console       показывать консоль с логами
+autostart                автозапуск при входе в Windows (через Планировщик, нужны права админа)
+first_run_done           мастер уже пройден
+user_name                имя пользователя для промпта («сэр» игнорируется)
+
+
+6. УСТАНОВКА, ЗАПУСК, СБОРКА, ТЕСТЫ
+-----------------------------------
+Установка:   install.bat (двойной щелчок). Ставит всё, включая Ollama и модель.
+Запуск:      run.bat (попросит права администратора).
+С логами:    .venv\Scripts\python.exe main.py   (или debug.show_console: true)
+Без UI:      .venv\Scripts\python.exe main.py --no-ui
+Тесты:       .venv\Scripts\python.exe -m pytest -q
+Сборка exe:  .venv\Scripts\pip install pyinstaller
+             .venv\Scripts\pyinstaller build.spec --noconfirm
+             → dist\Eol\Eol.exe. Рядом нужно положить models\ (или запустить prefetch).
+Модель LLM:  ollama pull qwen2.5:3b ; в config.yaml llm.model.
+
+
+7. ГДЕ МЕНЯТЬ ТИПИЧНЫЕ ВЕЩИ
+---------------------------
+Новая команда/инструмент:   функция с @tool(...) в eol/tools/<файл>.py → импорт модуля в main()
+                            в main.py. Для мгновенного срабатывания — fast_patterns в @tool
+                            или правило в fast_router.py (_builtin_intent и соседние).
+Характер, длина ответов:    eol/brain/prompts.py (PERSONA), фразы — eol/brain/phrases.py.
+Когда искать в интернете:   eol/tools/web.py: _EXPLICIT, _NEEDS, _LOCAL, needs_search().
+Источники поиска:           eol/tools/web.py: _search_* и _fetch_web_results().
+Модель LLM, скорость:       config.yaml llm.*; логика потока — eol/brain/llm.py.
+Голос:                      config.yaml tts.speaker; эффекты — tts.fx.* и eol/audio/postfx.py.
+Горячая клавиша:            config.yaml hotkey.* или окно настроек; логика — eol/input/hotkey.py.
+Внешний вид капсулы:        eol/ui/overlay.py (размеры, цвета, _paint_glass), анимация — reveal.py.
+Шар:                        eol/ui/orb.py (PALETTE, ORB_STATES), шейдер — orb_shader.py.
+Новое состояние UI:         _STATES в overlay.py + PALETTE/ORB_STATES в orb.py + emit в коде.
+Новая настройка в UI:       settings.py (+ wizard.py) и FLAT_TO_NESTED в eol/core/config.py.
+Плейлист музыки:            MUSIC_URL в eol/tools/media.py.
+Алиасы программ/окон:       eol/tools/apps.py, WINDOW_ALIASES в eol/tools/windows.py.
+Telegram сломался:          eol/telegram/desktop_automation.py (последовательность клавиш, задержки).
+
+
+8. ИЗВЕСТНЫЕ ПРОБЛЕМЫ И НЕДОДЕЛКИ
+---------------------------------
+1) YouTube Music: после «включи музыку» плейлист начинает играть и примерно через 1 секунду
+   встаёт на паузу. Причина не найдена. Что проверить: не отправляется ли медиа-клавиша
+   паузы (tools/media.py) или фраза не попадает в паттерн «пауз» в fast_router; не ставит ли
+   браузер паузу из-за политики автовоспроизведения или из-за того, что TTS/звук «ветра»
+   перехватывает аудиосессию Windows. Это гипотезы, не проверено.
+2) Шар (OrbFBO) проверен Gemini на RTX 4060, но на других видеокартах/драйверах не проверялся.
+   Если чёрный квадрат или пусто — EOL_ORB=simple.
+3) Веб-поиск без API-ключей: только Википедия, новостные RSS, курсы ЦБ и CoinGecko. Обычные
+   веб-страницы не читаются, на узкие вопросы часто «Точного ответа не нашёл». RSS и
+   Википедия могут менять формат. Для качества нужен поисковый API (Brave/SerpAPI/Яндекс) —
+   это потребует ключа. Модель 3b иногда не вызывает поиск сама — для этого есть пред-поиск.
+4) OBS: на ПК владельца в OBS выключен WebSocket-сервер. Остановка/пауза уже идущей записи
+   надёжно работает только если включить: OBS → Инструменты → Настройки сервера WebSocket.
+5) Telegram работает через эмуляцию клавиатуры в Telegram Desktop — хрупко, зависит от версии
+   клиента, фокуса окон и скорости ПК.
+6) Сборка PyInstaller (build.spec) не проверялась в последней версии кода; TTS всё ещё на
+   PyTorch (тяжёлая сборка, ~1+ ГБ). Перевод Silero на ONNX не сделан.
+7) Права администратора: нужны для хука клавиш (кроме режима "both alt") и для автозапуска.
+8) docs/README_STATUS_*.md устарели — не доверять, сверяться с кодом.
+9) 9 декабря на ПК шла параллельная работа по багам окна диалога, веб-поиска и общей
+   проверке. Перед началом сверьте папку на ПК с этим описанием — там могут быть свежие правки.

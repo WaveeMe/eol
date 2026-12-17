@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Эол — эскиз анимации голоса</title>
+<meta name="claude:search" content="Интерактивный эскиз анимации голосового ассистента: три стиля (вихрь, ленты ветра, живая капля), состояния «ты говоришь», «думаю», «ассистент говорит», таймер. Есть симуляция уровня голоса, ползунок и проигрывание своего аудиофайла. Похоже на голосовой режим ChatGPT, но с мотивом ветра.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{background:#0b0d12;color:#e8eaf0;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;padding:12px;max-width:760px;margin:auto}
+h1{font-size:18px;margin:4px 0 10px;font-weight:600}
+#stage{position:relative;border-radius:18px;overflow:hidden;background:#05060a;aspect-ratio:4/3;max-height:52vh;width:100%}
+#stage.game{background:linear-gradient(160deg,#3b2a1a 0%,#1c3b2b 45%,#0e1a33 100%)}
+#stage.game::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,rgba(255,255,255,.05) 0 2px,transparent 2px 46px),repeating-linear-gradient(0deg,rgba(255,255,255,.04) 0 2px,transparent 2px 46px)}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#lbl{position:absolute;left:0;right:0;bottom:12px;text-align:center;font-size:14px;color:#cfd5e6;text-shadow:0 1px 6px #000}
+#fps{position:absolute;right:10px;top:8px;font-size:11px;color:#8d96ad}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+.row b{width:100%;font-size:12px;color:#8d96ad;font-weight:500}
+button{flex:1 1 auto;min-height:44px;padding:8px 12px;border-radius:12px;border:1px solid #2a3042;background:#141826;color:#e8eaf0;font:inherit;cursor:pointer}
+button.on{background:#2b3a6b;border-color:#6d86ff}
+input[type=range]{width:100%;height:36px}
+.note{margin-top:12px;padding:12px;border-radius:12px;background:#10131d;font-size:13px;color:#b8c0d4}
+.note b{color:#e8eaf0}
+label.file{flex:1 1 auto;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:12px;border:1px dashed #3a4260;cursor:pointer;padding:0 10px}
+label.file input{display:none}
+</style>
+</head>
+<body>
+<h1>Эол — эскиз анимации голоса</h1>
+<div id="stage"><canvas id="c"></canvas><div id="lbl"></div><div id="fps"></div></div>
+
+<div class="row"><b>Состояние</b>
+ <button data-s="idle">Тишина</button>
+ <button data-s="listening" class="on">Ты говоришь</button>
+ <button data-s="thinking">Думаю</button>
+ <button data-s="speaking">Эол говорит</button>
+ <button data-s="alarm">Таймер</button>
+</div>
+<div class="row"><b>Стиль</b>
+ <button data-v="g1" class="on">1 · Орбиты с точками</button>
+ <button data-v="g2">2 · Лепестки</button>
+ <button data-v="g3">3 · Круговой эквалайзер</button>
+ <button data-v="g4">4 · Рябь</button>
+ <button data-v="g5">5 · Кометы</button>
+ <button data-v="g6">6 · Двойная капля</button>
+ <button data-v="g7">7 · Пунктир</button>
+ <button data-v="g8">8 · Розетка</button>
+ <button data-v="g9">9 · Частицы ветра</button>
+ <button data-v="g10">10 · Сегменты</button>
+ <button data-v="venec">A · Венец</button>
+ <button data-v="arcwave">B · Волнистые дуги</button>
+ <button data-v="spiral">C · Спираль</button>
+ <button data-v="corona">D · Корона</button>
+ <button data-v="planet">E · Планета</button>
+ <button data-v="vortex">Было 1 · Вихрь</button>
+ <button data-v="ribbons">Было 2 · Ленты</button>
+ <button data-v="orb">Было 3 · Капля</button>
+</div>
+<div class="row"><b>Источник уровня голоса</b>
+ <button data-src="sim" class="on">Симуляция речи</button>
+ <button data-src="slider">Ползунок</button>
+ <button data-src="file">Свой аудиофайл</button>
+</div>
+<div class="row" id="sliderRow" hidden><input id="sl" type="range" min="0" max="100" value="40"></div>
+<div class="row" id="fileRow" hidden>
+ <label class="file">Выбрать аудио<input id="fi" type="file" accept="audio/*"></label>
+ <button id="play">▶ Играть / стоп</button>
+</div>
+<div class="row"><b>Прочее</b>
+ <button id="bg">Фон: тёмный / «игра»</button>
+ <button id="cap">Кадров: 60</button>
+</div>
+<audio id="au" hidden></audio>
+<div class="note" id="note"></div>
+<div class="note">Микрофон в самой странице браузер не даёт (песочница), поэтому уровень берётся из симуляции, ползунка или вашего аудиофайла. В Эоле реальный источник — уровень с микрофона (ты говоришь) и уровень TTS (Эол говорит), он уже считается в audio/recorder.py и tts.py.</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('c'),ctx=cv.getContext('2d');
+let W=0,H=0;
+function resize(){const r=cv.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0)}
+new ResizeObserver(resize).observe(cv);resize();
+
+const ST={
+ idle:     {col:[140,155,190],spin:.15,amp:.03,gain:.25,alpha:.45,arc:1,think:0,txt:''},
+ listening:{col:[80,235,225],spin:.5, amp:.06,gain:1,  alpha:1,arc:1,think:0,txt:'Слушаю…'},
+ thinking: {col:[176,140,255],spin:2.4,amp:.10,gain:.4, alpha:1,arc:.18,think:1,txt:'Думаю…'},
+ speaking: {col:[255,184,100],spin:.7, amp:.06,gain:1,  alpha:1,arc:1,think:0,txt:'Эол говорит'},
+ alarm:    {col:[255,90,90],  spin:1.0,amp:.08,gain:.9, alpha:1,arc:.7,think:0,txt:'Звонит таймер'}
+};
+const NOTES={
+ g1:'<b>1 · Орбиты с точками.</b> Тонкие орбиты, по ним летят светлые точки, растут от голоса.',
+ g2:'<b>2 · Лепестки.</b> Кольцо-роза: два контура с лепестками, пульсируют от голоса.',
+ g3:'<b>3 · Круговой эквалайзер.</b> Лучи вокруг ядра, длина пляшет как спектр голоса.',
+ g4:'<b>4 · Рябь.</b> Круги расходятся от ядра, как эхо, чаще при громкой речи.',
+ g5:'<b>5 · Кометы.</b> Пять светлых «комет» с хвостами летят по орбитам, хвосты растут от голоса.',
+ g6:'<b>6 · Двойная капля.</b> Два живых контура как у капли ChatGPT, внутренний и внешний.',
+ g7:'<b>7 · Пунктир.</b> Два вращающихся пунктирных кольца, длина штрихов дышит.',
+ g8:'<b>8 · Розетка.</b> Одна длинная лента, дважды обходящая круг волнами.',
+ g9:'<b>9 · Частицы ветра.</b> Мелкие частицы кружатся вокруг ядра и разлетаются на громкости.',
+ g10:'<b>10 · Сегменты.</b> 12 дуг-сегментов, каждая сама прыгает по радиусу и толщине.',
+
+ venec:'<b>A · Венец.</b> Три волнистых кольца (ленты, свёрнутые в круг) крутятся в разные стороны, вокруг ядра с шейдером-плазмой. Думаю: кольца превращаются в короткие бегущие дуги. Самый чистый микс «вихрь + ленты».',
+ arcwave:'<b>B · Волнистые дуги.</b> Четыре дуги вихря, но каждая — волна. В центре шейдер-вихрь, закрученный по спирали. Ближе всего к первому варианту, только живее.',
+ spiral:'<b>C · Спираль.</b> Две волнистые ленты закручены двойной спиралью, ядро — шейдер-аврора. Думаю: спираль сжимается и быстро крутится.',
+ corona:'<b>D · Корона.</b> Волнистое кольцо и снаружи радиальные «лучи ветра», длина которых пляшет от голоса. Ядро — шейдер с расходящимися кругами, как эхо.',
+ planet:'<b>E · Планета.</b> Мягкое заливное кольцо с двумя волнистыми краями, снаружи тонкие дуги, внутри шейдер-жидкость. Самый «плотный» и спокойный.',
+ coreNote:'',
+ vortex:'<b>Вихрь.</b> Четыре дуги крутятся в разные стороны, толщина и радиус дышат от голоса, в центре светящееся ядро. Думаю: дуги укорачиваются и быстро крутятся (как спиннер). В Qt: 4 вызова drawArc с круглыми концами и 5 кружков, самый лёгкий вариант.',
+ ribbons:'<b>Ленты ветра.</b> Четыре плавные волны по центру, амплитуда от голоса, по краям затухают. Думаю: по лентам бегает одна волна туда-сюда. Лучше всего ложится на плоскую панель внизу экрана. В Qt: 4 ломаные по ~60 точек, лёгкий.',
+ orb:'<b>Капля-вихрь.</b> Живая мягкая форма, как в голосовом режиме ChatGPT, но внутри крутится вихрь из трёх дуг (фирменный мотив Эола). Думаю: капля сжимается и пульсирует, вихрь раскручивается. В Qt: один QPainterPath на 64 точки и радиальный градиент, лёгкий.'
+};
+let state='listening',style='g1',src='sim',cap60=true,bgGame=false;
+const P={col:[80,235,225],spin:.5,amp:.06,gain:1,alpha:1,arc:1,think:0};
+let lv=0,ang=0,T=0,last=performance.now(),acc=0,frames=0,fpsT=0;
+
+// симуляция речи: слоги ~4 Гц, слова и паузы
+const sim={next:0,talk:false,amp:.7,ph:0};
+function simLevel(dt){
+ sim.next-=dt;
+ if(sim.next<=0){sim.talk=!sim.talk||Math.random()<.15?!sim.talk:sim.talk;sim.next=sim.talk?.5+Math.random()*1.3:.25+Math.random()*.6;sim.amp=.35+Math.random()*.65}
+ if(!sim.talk)return 0;
+ const rate=state==='listening'?3.4:4.4;
+ sim.ph+=dt*rate*6.283;
+ const syl=Math.abs(Math.sin(sim.ph*.5));
+ return Math.min(1,syl*sim.amp*(.8+.2*Math.sin(T*9)));
+}
+// аудиофайл
+let ac,an,buf;
+$('fi').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ $('au').src=URL.createObjectURL(f);
+ if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=512;buf=new Uint8Array(an.fftSize);
+  const s=ac.createMediaElementSource($('au'));s.connect(an);an.connect(ac.destination)}
+};
+$('play').onclick=()=>{const a=$('au');if(!a.src)return;ac&&ac.resume();a.paused?a.play().catch(()=>{}):a.pause()};
+function fileLevel(){
+ if(!an||$('au').paused)return 0;
+ an.getByteTimeDomainData(buf);let s=0;for(const v of buf){const x=(v-128)/128;s+=x*x}
+ return Math.min(1,Math.sqrt(s/buf.length)*3.2);
+}
+function rawLevel(dt){
+ if(state==='idle')return 0;
+ if(state==='thinking')return .3+.2*Math.sin(T*3);
+ if(state==='alarm')return Math.sin(T*12.57)>0?.8:.15;
+ if(src==='slider')return $('sl').value/100*(.85+.15*Math.sin(T*17));
+ if(src==='file')return fileLevel();
+ return simLevel(dt);
+}
+
+function rgba(a){return `rgba(${P.col[0]|0},${P.col[1]|0},${P.col[2]|0},${a*P.alpha})`}
+// «свечение» без shadowBlur: три слоя разной ширины (в Qt так же дёшево)
+function glow(w,drawPath){
+ ctx.lineCap='round';ctx.lineJoin='round';
+ for(const [k,a] of [[3.2,.07],[1.8,.16],[1,.95]]){ctx.lineWidth=w*k;ctx.strokeStyle=rgba(a);drawPath()}
+}
+function vortex(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.2;
+ ctx.globalCompositeOperation='lighter';
+ const cr=R*(.4+.5*e+.03*Math.sin(T*2));
+ const g=ctx.createRadialGradient(cx,cy,0,cx,cy,cr*1.8);g.addColorStop(0,rgba(.55));g.addColorStop(1,rgba(0));
+ ctx.fillStyle=g;ctx.beginPath();ctx.arc(cx,cy,cr*1.8,0,6.283);ctx.fill();
+ for(let i=0;i<4;i++){
+  const dir=i%2?-1:1,a0=ang*dir*(1+i*.25)+i*1.7;
+  const len=Math.PI*(.5+.5*P.arc)*(1-i*.08)*(P.arc<.5?.7:1);
+  const r=R*(.78+i*.2)+e*R*.2*(i+1)*(.6+.4*Math.sin(T*3+i));
+  const w=R*(.09-.012*i)*(1+e*.6);
+  glow(w,()=>{ctx.beginPath();ctx.arc(cx,cy,r,a0,a0+len);ctx.stroke()});
+ }
+ ctx.globalCompositeOperation='source-over';
+}
+function ribbons(e){
+ const cx=W/2,cy=H/2,N=64,span=W*.84,A=H*.3,x0=cx-span/2;
+ ctx.globalCompositeOperation='lighter';
+ const gp=.5+.42*Math.sin(T*2.2);
+ for(let j=0;j<4;j++){
+  const amp=A*Math.min(1,e)*(1-j*.16),dir=j%2?-1:1,ph=ang*dir*(1.2+j*.4)+j*1.3;
+  glow(H*.011*(1-j*.12),()=>{
+   ctx.beginPath();
+   for(let k=0;k<=N;k++){
+    const u=k/N,env0=Math.pow(Math.sin(Math.PI*u),2),gs=Math.exp(-Math.pow((u-gp)*5,2));
+    const env=env0*(1-P.think)+gs*P.think;
+    const y=cy+env*amp*Math.sin(u*(4+j*1.4)*Math.PI+ph);
+    k?ctx.lineTo(x0+u*span,y):ctx.moveTo(x0+u*span,y);
+   }
+   ctx.stroke();
+  });
+ }
+ ctx.globalCompositeOperation='source-over';
+}
+function orb(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.2*(1-.15*P.think+.04*Math.sin(T*(2+P.think*3)));
+ const N=64,pts=[];
+ for(let k=0;k<N;k++){
+  const th=k/N*6.283;
+  const n=.5*Math.sin(3*th+T*1.3)+.3*Math.sin(5*th-T*1.9)+.2*Math.sin(2*th+T*.9);
+  const r=R*(1+n*(.05+e*.32));pts.push([cx+Math.cos(th)*r,cy+Math.sin(th)*r]);
+ }
+ ctx.globalCompositeOperation='lighter';
+ const g=ctx.createRadialGradient(cx,cy,R*.1,cx,cy,R*1.5);g.addColorStop(0,rgba(.5));g.addColorStop(.7,rgba(.18));g.addColorStop(1,rgba(0));
+ ctx.fillStyle=g;ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.fill();
+ glow(R*.05,()=>{ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.stroke()});
+ for(let i=0;i<3;i++){
+  const a0=ang*(1.3+i*.3)*(i%2?-1:1)+i*2.09,r=R*(.28+i*.16);
+  glow(R*.045,()=>{ctx.beginPath();ctx.arc(cx,cy,r,a0,a0+Math.PI*.75);ctx.stroke()});
+ }
+ ctx.globalCompositeOperation='source-over';
+}
+
+// ---- круговые варианты: вихрь + ленты, в центре «шейдер» ----
+const SW=48,sc=document.createElement('canvas');sc.width=sc.height=SW;
+const sx=sc.getContext('2d'),img=sx.createImageData(SW,SW);
+function shader(cx,cy,rad,mode,e){
+ const d8=img.data,t=T,sp=ang;
+ for(let y=0;y<SW;y++)for(let x=0;x<SW;x++){
+  const u=(x+.5)/SW*2-1,v=(y+.5)/SW*2-1,d=Math.sqrt(u*u+v*v),i=(y*SW+x)*4;
+  if(d>=1){d8[i+3]=0;continue}
+  let val;
+  if(mode===0){val=(Math.sin(u*3+t)+Math.sin(v*3-t*1.3)+Math.sin((u+v)*2+t*.7)+Math.sin(d*5-t*2-e*3))/4*.5+.5}
+  else if(mode===1){const a=Math.atan2(v,u)+d*3*(1+e)+sp*.6;val=.5+.5*Math.sin(a*3+t*2)}
+  else if(mode===2){const w=v+.35*Math.sin(u*3+t*1.2)+.2*Math.sin(u*7-t*2);val=Math.exp(-Math.pow(w*(2.2-e),2))*.9+.15*Math.sin(d*4+t)}
+  else if(mode===3){val=.5+.5*Math.sin(d*10-t*3-e*6)}
+  else{const a=u+.4*Math.sin(v*3+t),b=v+.4*Math.sin(u*3-t*1.1);val=.5+.5*Math.sin((a*a+b*b)*6-t*2-e*4)}
+  val=Math.max(0,Math.min(1,val));
+  const edge=Math.min(1,(1-d)*4),k=.3+.7*val,wh=Math.pow(val,3)*.55;
+  d8[i]=Math.min(255,P.col[0]*k+255*wh);d8[i+1]=Math.min(255,P.col[1]*k+255*wh);d8[i+2]=Math.min(255,P.col[2]*k+255*wh);
+  d8[i+3]=255*edge*(.5+.45*Math.min(1,e))*P.alpha;
+ }
+ sx.putImageData(img,0,0);
+ ctx.imageSmoothingEnabled=true;ctx.drawImage(sc,cx-rad,cy-rad,rad*2,rad*2);
+}
+function wring(cx,cy,r,A,k,ph,a0,len,N){
+ ctx.beginPath();
+ for(let n=0;n<=N;n++){const th=a0+len*n/N,rr=r+A*Math.sin(k*th+ph);const x=cx+Math.cos(th)*rr,y=cy+Math.sin(th)*rr;n?ctx.lineTo(x,y):ctx.moveTo(x,y)}
+ ctx.stroke();
+}
+function core(mode,e,R){shader(W/2,H/2,R*.62*(1+.2*e),mode,e)}
+function venec(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.27;ctx.globalCompositeOperation='lighter';core(0,e,R);
+ const L=Math.PI*2*(1-.6*P.arc*0+(P.think?-.6*P.think:0));
+ for(let i=0;i<3;i++){const dir=i%2?-1:1;
+  glow(R*.03,()=>wring(cx,cy,R*(.95+i*.15),R*.09*(.3+e*1.7)*(1-i*.15),3+i*2,ang*dir*(1+i*.4)+i,ang*dir*.5+i*2,L,96))}
+ ctx.globalCompositeOperation='source-over';
+}
+function arcwave(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.27;ctx.globalCompositeOperation='lighter';core(1,e,R);
+ for(let i=0;i<4;i++){const dir=i%2?-1:1,a0=ang*dir*(1+i*.25)+i*1.7,len=Math.PI*(.5+.5*P.arc)*(1-i*.08)*(P.arc<.5?.7:1);
+  glow(R*(.05-.007*i)*(1+e*.5),()=>wring(cx,cy,R*(.9+i*.14)+e*R*.1*i,R*.05*(.3+e*1.8),6+i,T*2*dir,a0,len,40))}
+ ctx.globalCompositeOperation='source-over';
+}
+function spiral(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.27;ctx.globalCompositeOperation='lighter';core(2,e,R);
+ const turns=Math.PI*4*(.35+.65*P.arc);
+ for(let a=0;a<2;a++){
+  glow(R*.035,()=>{ctx.beginPath();const N=110;
+   for(let n=0;n<=N;n++){const th=turns*n/N,f=th/(Math.PI*4),rr=R*(.85+.4*f)+R*.1*(.2+e*1.7)*Math.sin(5*th+T*3*(a?-1:1))*Math.sin(Math.PI*Math.min(1,f*1.2));
+    const A=th+ang*(a?-1:1)+a*Math.PI;const x=cx+Math.cos(A)*rr,y=cy+Math.sin(A)*rr;n?ctx.lineTo(x,y):ctx.moveTo(x,y)}
+   ctx.stroke()});
+ }
+ ctx.globalCompositeOperation='source-over';
+}
+function corona(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.27;ctx.globalCompositeOperation='lighter';core(3,e,R);
+ glow(R*.03,()=>wring(cx,cy,R*.95,R*.06*(.3+e*1.5),4,ang*1.5,0,Math.PI*2,96));
+ glow(R*.022,()=>{ctx.beginPath();const M=40;
+  for(let k=0;k<M;k++){const th=k/M*6.283+ang*.5,s=Math.sin(3*th+T*2+ang),l=R*(.04+.38*Math.min(1,e)*s*s*(P.think?.4:1));
+   ctx.moveTo(cx+Math.cos(th)*R*1.12,cy+Math.sin(th)*R*1.12);ctx.lineTo(cx+Math.cos(th)*(R*1.12+l),cy+Math.sin(th)*(R*1.12+l))}
+  ctx.stroke()});
+ ctx.globalCompositeOperation='source-over';
+}
+function planet(e){
+ const cx=W/2,cy=H/2,R=Math.min(W,H)*.27;ctx.globalCompositeOperation='lighter';core(4,e,R);
+ const N=96,A1=R*.09*(.3+e*1.7),A2=R*.07*(.3+e*1.5),ro=[],ri=[];
+ for(let n=0;n<N;n++){const th=n/N*6.283;
+  ro.push([cx+Math.cos(th)*(R*1.12+A1*Math.sin(4*th+ang*2)),cy+Math.sin(th)*(R*1.12+A1*Math.sin(4*th+ang*2))]);
+  ri.push([cx+Math.cos(th)*(R*.92+A2*Math.sin(3*th-ang*2.6)),cy+Math.sin(th)*(R*.92+A2*Math.sin(3*th-ang*2.6))])}
+ ctx.beginPath();ro.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();
+ ri.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();
+ ctx.fillStyle=rgba(.28);ctx.fill('evenodd');
+ ctx.lineWidth=R*.02;ctx.strokeStyle=rgba(.9);ctx.beginPath();ro.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.stroke();
+ for(let i=0;i<2;i++)glow(R*.025,()=>{const a0=ang*(i?-1.4:1.1)+i*3,len=Math.PI*(.3+.4*P.arc);ctx.beginPath();ctx.arc(cx,cy,R*(1.3+i*.1)+e*R*.1,a0,a0+len);ctx.stroke()});
+ ctx.globalCompositeOperation='source-over';
+}
+const DRAW={venec,arcwave,spiral,corona,planet,vortex,ribbons,orb};
+
+// ---- 10 вариантов вокруг ядра C (шейдер-аврора, mode 2, без изменений) ----
+function dot(x,y,r){ctx.fillStyle=rgba(.16);ctx.beginPath();ctx.arc(x,y,r*2.6,0,6.283);ctx.fill();ctx.fillStyle=rgba(.95);ctx.beginPath();ctx.arc(x,y,r,0,6.283);ctx.fill()}
+function base(e){const R=Math.min(W,H)*.27;ctx.globalCompositeOperation='lighter';core(2,e,R);return [W/2,H/2,R]}
+function g1(e){const [cx,cy,R]=base(e); // орбиты с точками
+ for(let i=0;i<3;i++){const r=R*(.9+i*.17),dir=i%2?-1:1;
+  glow(R*.012,()=>{ctx.beginPath();ctx.arc(cx,cy,r,0,6.283);ctx.stroke()});
+  for(let k=0;k<(i+2);k++){const a=ang*dir*(1.2+i*.5)+k*6.283/(i+2);dot(cx+Math.cos(a)*r,cy+Math.sin(a)*r,R*(.035+.07*e))}}
+ ctx.globalCompositeOperation='source-over'}
+function g2(e){const [cx,cy,R]=base(e); // роза-лепестки
+ for(let j=0;j<2;j++)glow(R*.03,()=>{ctx.beginPath();const N=140,k=j?5:7;
+  for(let n=0;n<=N;n++){const th=n/N*6.283,r=R*(1.02+j*.12)*(1+(.06+.3*e)*Math.cos(k*th+ang*(j?-2:2)));const x=cx+Math.cos(th)*r,y=cy+Math.sin(th)*r;n?ctx.lineTo(x,y):ctx.moveTo(x,y)}ctx.stroke()});
+ ctx.globalCompositeOperation='source-over'}
+function g3(e){const [cx,cy,R]=base(e); // круговой эквалайзер
+ const M=64;glow(R*.03,()=>{ctx.beginPath();
+  for(let k=0;k<M;k++){const th=k/M*6.283+ang*.3,n=.5+.5*Math.sin(k*1.7+T*5)*Math.sin(k*.6-T*3),l=R*(.04+.5*e*n*(P.think?.5:1));
+   ctx.moveTo(cx+Math.cos(th)*R*.95,cy+Math.sin(th)*R*.95);ctx.lineTo(cx+Math.cos(th)*(R*.95+l),cy+Math.sin(th)*(R*.95+l))}ctx.stroke()});
+ ctx.globalCompositeOperation='source-over'}
+function g4(e){const [cx,cy,R]=base(e); // круги-рябь
+ for(let i=0;i<4;i++){const f=(T*(.35+.5*e)+i/4)%1;
+  ctx.lineWidth=R*.03*(1-f*.6);ctx.strokeStyle=rgba((1-f)*(.3+.7*Math.min(1,e*1.5)+.15));ctx.beginPath();ctx.arc(cx,cy,R*(.85+f*.65),0,6.283);ctx.stroke()}
+ glow(R*.02,()=>{ctx.beginPath();ctx.arc(cx,cy,R*(.88+e*.1),0,6.283);ctx.stroke()});
+ ctx.globalCompositeOperation='source-over'}
+function g5(e){const [cx,cy,R]=base(e); // кометы
+ for(let i=0;i<5;i++){const dir=i%2?-1:1,a=ang*dir*(1.1+i*.2)+i*1.26,r=R*(.9+i*.09+e*.08*i);
+  for(let s=0;s<14;s++){const aa=a-dir*s*.07*(1+e);ctx.lineWidth=R*.04*(1-s/16);ctx.strokeStyle=rgba(.9*(1-s/14));
+   ctx.beginPath();ctx.arc(cx,cy,r,aa,aa-dir*.09,dir<0);ctx.stroke()}}
+ ctx.lineCap='round';ctx.globalCompositeOperation='source-over'}
+function g6(e){const [cx,cy,R]=base(e); // две живые «капли»-контура
+ for(let j=0;j<2;j++){glow(R*.025,()=>{ctx.beginPath();const N=72;
+  for(let n=0;n<=N;n++){const th=n/N*6.283,nn=.5*Math.sin(3*th+T*(1.3+j))+.3*Math.sin(5*th-T*(1.9+j))+.2*Math.sin(2*th+T*.9),r=R*(1+j*.14)*(1+nn*(.04+e*(.28-j*.08)));
+   const x=cx+Math.cos(th)*r,y=cy+Math.sin(th)*r;n?ctx.lineTo(x,y):ctx.moveTo(x,y)}ctx.closePath();ctx.stroke()})}
+ ctx.globalCompositeOperation='source-over'}
+function g7(e){const [cx,cy,R]=base(e); // пунктир
+ for(let j=0;j<2;j++){const M=j?30:18,dir=j?-1:1,r=R*(.95+j*.18);
+  glow(R*.035,()=>{ctx.beginPath();for(let k=0;k<M;k++){const a=k/M*6.283+ang*dir*(1+j*.5),L=6.283/M*(.25+.55*(.5+.5*Math.sin(k*2+T*4))*Math.min(1,.3+e*1.2));
+   ctx.moveTo(cx+Math.cos(a)*r,cy+Math.sin(a)*r);ctx.arc(cx,cy,r,a,a+L)}ctx.stroke()})}
+ ctx.globalCompositeOperation='source-over'}
+function g8(e){const [cx,cy,R]=base(e); // розетка одной лентой
+ for(let j=0;j<2;j++)glow(R*.025,()=>{ctx.beginPath();const N=200;
+  for(let n=0;n<=N;n++){const th=n/N*12.566,r=R*(1.05+j*.12)*(1+(.05+.22*e)*Math.sin(3*th+ang*(j?-2:2)));const a=th+ang*.4;
+   const x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r;n?ctx.lineTo(x,y):ctx.moveTo(x,y)}ctx.stroke()});
+ ctx.globalCompositeOperation='source-over'}
+const PART=Array.from({length:70},(_,i)=>({a:Math.random()*6.283,r:.9+Math.random()*.35,v:(.3+Math.random())*(i%2?-1:1),s:.012+Math.random()*.02}));
+function g9(e){const [cx,cy,R]=base(e); // частицы ветра
+ for(const p of PART){const a=p.a+ang*p.v,r=R*(p.r+e*.35*Math.sin(T*2+p.a*3));ctx.fillStyle=rgba(.35+.6*p.s*40*.5);ctx.beginPath();ctx.arc(cx+Math.cos(a)*r,cy+Math.sin(a)*r,R*p.s*(1+e*2),0,6.283);ctx.fill()}
+ glow(R*.012,()=>{ctx.beginPath();ctx.arc(cx,cy,R*.9,0,6.283);ctx.stroke()});
+ ctx.globalCompositeOperation='source-over'}
+function g10(e){const [cx,cy,R]=base(e); // сегменты, как у iOS
+ const M=12,gap=.12;for(let k=0;k<M;k++){const a=k/M*6.283+ang*.4,off=R*.14*e*Math.sin(T*3+k*1.1),w=R*(.035+.05*e*(.5+.5*Math.sin(T*4+k)));
+  glow(w,()=>{ctx.beginPath();ctx.arc(cx,cy,R*1.0+off,a,a+6.283/M-gap);ctx.stroke()})}
+ ctx.globalCompositeOperation='source-over'}
+Object.assign(DRAW,{g1,g2,g3,g4,g5,g6,g7,g8,g9,g10});
+
+
+function frame(now){
+ requestAnimationFrame(frame);
+ let dt=(now-last)/1000;
+ if(!cap60&&dt<1/30-.002)return;
+ last=now;dt=Math.min(dt,.1);T+=dt;
+ const S=ST[state],k=1-Math.exp(-dt*6);
+ for(let i=0;i<3;i++)P.col[i]+=(S.col[i]-P.col[i])*k;
+ for(const q of ['spin','amp','gain','alpha','arc','think'])P[q]+=(S[q]-P[q])*k;
+ ang+=P.spin*dt;
+ const raw=rawLevel(dt);
+ lv+=(raw-lv)*(1-Math.exp(-dt*(raw>lv?28:7)));
+ const e=Math.min(1,P.amp+lv*P.gain);
+ ctx.clearRect(0,0,W,H);
+ DRAW[style](e);
+ frames++;fpsT+=dt;if(fpsT>=1){$('fps').textContent=Math.round(frames/fpsT)+' fps';frames=0;fpsT=0}
+}
+function setNote(){$('note').innerHTML=NOTES[style]+((['venec','arcwave','spiral','corona','planet'].includes(style)||style[0]==='g')?'<br><br><b>Шейдер в центре</b> (аврора из варианта C, без изменений): здесь он считается на маленькой картинке 48×48 и растягивается. В Qt это QImage 48×48 раз в кадр (≈ копейки CPU) или, если захотим, настоящий GPU-шейдер через ShaderEffect. Скажи, если ядро надо проще или сложнее.':'')}
+function setLbl(){$('lbl').textContent=ST[state].txt}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{state=b.dataset.s;document.querySelectorAll('[data-s]').forEach(x=>x.classList.toggle('on',x===b));setLbl()});
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{style=b.dataset.v;document.querySelectorAll('[data-v]').forEach(x=>x.classList.toggle('on',x===b));setNote()});
+document.querySelectorAll('[data-src]').forEach(b=>b.onclick=()=>{src=b.dataset.src;document.querySelectorAll('[data-src]').forEach(x=>x.classList.toggle('on',x===b));$('sliderRow').hidden=src!=='slider';$('fileRow').hidden=src!=='file'});
+$('bg').onclick=()=>{bgGame=!bgGame;$('stage').classList.toggle('game',bgGame)};
+$('cap').onclick=()=>{cap60=!cap60;$('cap').textContent='Кадров: '+(cap60?60:30)};
+setNote();setLbl();requestAnimationFrame(frame);
+</script>
+</body>
+</html>

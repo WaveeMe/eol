@@ -1,0 +1,55 @@
+name: Эол
+hotkey:
+  key: both alt
+  hold_threshold_ms: 300
+  toggle_autostop_s: 60
+  suppress: false
+  mode: hold
+audio:
+  sample_rate: 16000
+  input_device: 1
+  output_device: null
+  keep_mic_open: true
+stt:
+  model_dir: models/gigaam
+  provider: cpu
+  quantization: int8
+  threads: 4
+tts:
+  model: v5_ru
+  speaker: eugene
+  fx:
+    enabled: true
+    warmth_db: 2.5
+    air_db: -2.0
+    room_wet: 0.1
+    room_rt60: 0.28
+  sample_rate: 24000
+  threads: 4
+  model_dir: models/silero
+llm:
+  host: http://127.0.0.1:11434
+  model: qwen2.5:3b
+  think: false
+  keep_alive: 15m
+  num_ctx: 4096
+  num_predict: 96
+  first_chunk_min_chars: 18
+  temperature: 0.3
+ui:
+  overlay_position: bottom_center
+  overlay_linger_s: 10
+  overlay_style: morph_island  # morph_island | cinema_edge | classic (прежняя капсула)
+  overlay_show_transcript: true
+paths:
+  db: eol.db
+sounds:
+  enabled: true
+power:
+  unload_after_s: 900
+debug:
+  profile: false
+  show_console: false
+autostart: true
+first_run_done: true
+user_name: сэр

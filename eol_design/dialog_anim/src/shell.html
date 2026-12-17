@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Эол — появление/исчезание капсулы</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#0b0d12;color:#e8eaf0;font:14px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+body{padding:12px;max-width:700px;margin:auto}
+body.still{padding:0;max-width:none;background:#000}
+#wrap{width:640px;height:360px;transform-origin:0 0}
+#stage{position:relative;width:640px;height:360px;overflow:hidden;background:#05040c;border-radius:14px}
+body.still #stage{border-radius:0}
+#stage canvas.bg{position:absolute;left:0;top:0;width:640px;height:360px;z-index:0}
+/* Капсула: 300x104, по центру stage. Дочерние: .glass, canvas.orb (84x84), .txt */
+.capsule{position:absolute;left:170px;top:128px;width:300px;height:104px;border-radius:52px;z-index:2;
+ --cr:25,227,210;--cr2:42,92,255;--ga:.55;--gb:24px;--fa:.9}
+.capsule .glass{position:absolute;inset:0;border-radius:52px;
+ background:linear-gradient(180deg,rgba(30,27,54,.66),rgba(14,12,28,.62));
+ -webkit-backdrop-filter:blur(28px) saturate(1.35);backdrop-filter:blur(28px) saturate(1.35);
+ border:1.5px solid rgba(var(--cr),var(--fa));
+ box-shadow:0 0 var(--gb) rgba(var(--cr),var(--ga)),0 10px 30px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.12),inset 0 0 22px rgba(var(--cr2),.10)}
+.capsule canvas.orb{position:absolute;left:10px;top:10px;width:84px;height:84px;
+ -webkit-mask-image:radial-gradient(circle closest-side,#000 88%,transparent 100%);mask-image:radial-gradient(circle closest-side,#000 88%,transparent 100%)}
+.capsule .txt{position:absolute;left:104px;right:18px;top:0;height:104px;display:flex;align-items:center;
+ font-size:20px;font-weight:500;letter-spacing:.2px;color:#f4f6ff;white-space:nowrap;text-shadow:0 1px 8px rgba(0,0,0,.4)}
+.capsule .txt .ch{display:inline-block;white-space:pre;will-change:transform,opacity}
+#err{position:absolute;left:8px;top:6px;right:8px;font:11px monospace;color:#ff8a8a;white-space:pre-wrap;z-index:50;pointer-events:none}
+body.still #ui{display:none}
+#ui{margin-top:12px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+button{flex:1 1 auto;min-height:38px;padding:6px 12px;border-radius:10px;border:1px solid #2a3042;background:#141826;color:#e8eaf0;font:inherit;cursor:pointer}
+button.on{background:#2b3a6b;border-color:#6d86ff}
+button:hover{border-color:#4a5580}
+input[type=range]{flex:1;height:30px}
+.sl{display:flex;align-items:center;gap:10px}
+#pv{width:44px;text-align:right;font-variant-numeric:tabular-nums;color:#9aa3bd}
+.note{padding:10px 12px;border-radius:10px;background:#10131d;font-size:13px;color:#b8c0d4}
+.note b{color:#fff}.note i{color:#7f8ab0;font-style:normal}
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage"><div id="err"></div></div></div>
+<div id="ui">
+ <div class="row" id="vrow"></div>
+ <div class="row">
+  <button id="bIn">Появиться</button><button id="bOut">Исчезнуть</button><button id="bLoop">Повтор (in→пауза→out)</button>
+  <button id="bSpd">Скорость 1×</button><button id="bBg">Фон: тёмный</button>
+ </div>
+ <div class="row" id="srow"></div>
+ <div class="row sl"><button id="bDir" style="flex:0 0 70px">in</button><input id="sl" type="range" min="0" max="1000" value="1000"><span id="pv">1.00</span></div>
+ <div class="note" id="note"></div>
+</div>
+
+<script>/*VARIANTS*/</script>
+<script>
+const $=id=>document.getElementById(id);
+const Q=new URLSearchParams(location.search);
+const still=Q.has('still');
+if(still)document.body.classList.add('still');
+const ORB_FRAG=/*ORBFRAG*/"";
+window.__errors=window.__errors||[];
+window.addEventListener('error',e=>{window.__errors.push(String(e.message));$('err').textContent+=e.message+'\n'});
+const _ce=console.error;console.error=function(){window.__errors.push([...arguments].join(' '));$('err').textContent+=[...arguments].join(' ')+'\n';_ce.apply(console,arguments)};
+
+const W=640,H=360,CW=300,CH=104;
+const stage=$('stage');
+/* ---------- состояния ---------- */
+const ST={
+ listening:{w:[1,0,0,0],c:[.098,.890,.824],c2:[.165,.361,1],txt:'Слушаю…',name:'Слушаю'},
+ thinking: {w:[0,1,0,0],c:[.69,.55,1],c2:[1,.5,.78],txt:'Думаю…',name:'Думаю'},
+ searching:{w:[0,1,0,0],c:[.098,.890,.824],c2:[.165,.361,1],txt:'Ищу в интернете',name:'Ищу'},
+ speaking: {w:[0,0,1,0],c:[1,.541,.122],c2:[1,.239,.353],txt:'Эол говорит',name:'Говорю'}
+};
+let state=ST[Q.get('s')]?Q.get('s'):'searching';
+const cur={w:[0,0,0,0],c:[0,0,0],c2:[0,0,0]};
+function snapState(){const S=ST[state];cur.w=S.w.slice();cur.c=S.c.slice();cur.c2=S.c2.slice()}
+snapState();
+
+/* ---------- фон (процедурный, общий для превью и для рефракции) ---------- */
+const bgc=document.createElement('canvas');bgc.width=W;bgc.height=H;bgc.className='bg';stage.insertBefore(bgc,stage.firstChild);
+let bgMode=Q.get('bg')==='game'?'game':'dark',bgVersion=1;
+function rnd(i){const x=Math.sin(i*127.1+311.7)*43758.5453;return x-Math.floor(x)}
+function drawBg(){
+ const g=bgc.getContext('2d');g.clearRect(0,0,W,H);
+ if(bgMode==='game'){
+  const lg=g.createLinearGradient(0,0,W,H);lg.addColorStop(0,'#4a3320');lg.addColorStop(.45,'#1e4430');lg.addColorStop(1,'#0e1c3a');
+  g.fillStyle=lg;g.fillRect(0,0,W,H);
+  for(let i=0;i<9;i++){const x=rnd(i)*W,y=rnd(i+40)*H,r=50+rnd(i+80)*110;const rg=g.createRadialGradient(x,y,0,x,y,r);
+   const hues=['255,190,110','90,230,160','110,150,255','255,110,110'];rg.addColorStop(0,'rgba('+hues[i%4]+',.30)');rg.addColorStop(1,'rgba('+hues[i%4]+',0)');g.fillStyle=rg;g.fillRect(0,0,W,H)}
+  g.strokeStyle='rgba(255,255,255,.07)';g.lineWidth=2;
+  for(let x=0;x<=W;x+=46){g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke()}
+  for(let y=0;y<=H;y+=46){g.beginPath();g.moveTo(0,y);g.lineTo(W,y);g.stroke()}
+  g.fillStyle='rgba(255,255,255,.10)';
+  for(let i=0;i<14;i++){g.fillRect(rnd(i+5)*W,rnd(i+9)*H,20+rnd(i+13)*60,6)}
+  g.fillStyle='rgba(0,0,0,.28)';g.fillRect(0,H-30,W,30);g.fillStyle='rgba(255,220,140,.5)';g.fillRect(14,H-20,120,8);
+ }else{
+  g.fillStyle='#05040c';g.fillRect(0,0,W,H);
+  const rg=g.createRadialGradient(W*.5,H*.5,0,W*.5,H*.5,W*.6);rg.addColorStop(0,'rgba(60,40,110,.45)');rg.addColorStop(1,'rgba(5,4,12,0)');g.fillStyle=rg;g.fillRect(0,0,W,H);
+  for(let i=0;i<5;i++){const x=rnd(i+3)*W,y=rnd(i+30)*H,r=60+rnd(i+60)*90;const q=g.createRadialGradient(x,y,0,x,y,r);q.addColorStop(0,'rgba(90,120,255,.16)');q.addColorStop(1,'rgba(90,120,255,0)');g.fillStyle=q;g.fillRect(0,0,W,H)}
+  g.strokeStyle='rgba(180,190,255,.09)';g.lineWidth=1;
+  for(let x=0;x<=W;x+=32){g.beginPath();g.moveTo(x+.5,0);g.lineTo(x+.5,H);g.stroke()}
+  for(let y=0;y<=H;y+=32){g.beginPath();g.moveTo(0,y+.5);g.lineTo(W,y+.5);g.stroke()}
+  g.fillStyle='rgba(200,210,255,.22)';
+  for(let i=0;i<60;i++){g.fillRect(Math.floor(rnd(i)*W/32)*32-1,Math.floor(rnd(i+99)*H/32)*32-1,3,3)}
+ }
+ bgVersion++;
+}
+drawBg();
+
+/* ---------- капсула ---------- */
+const cap=document.createElement('div');cap.className='capsule';
+cap.innerHTML='<div class="glass"></div><canvas class="orb" width="168" height="168"></canvas><div class="txt"></div>';
+stage.appendChild(cap);
+const orb=cap.querySelector('canvas.orb'),glass=cap.querySelector('.glass'),txt=cap.querySelector('.txt');
+let chars=[];
+function setText(){txt.textContent='';chars=[];for(const c of ST[state].txt){const s=document.createElement('span');s.className='ch';s.textContent=c;txt.appendChild(s);chars.push(s)}}
+setText();
+const ctx={
+ stage,capsule:cap,glass,orb,txt,W,H,capW:CW,capH:CH,capX:170,capY:128,
+ color:cur.c,color2:cur.c2,state,bgCanvas:bgc,bgVersion:1,
+ chars:()=>chars,
+ orbSwirl:0, // добавка к вращению шторма (рад/с-эквивалент), задаётся вариантом
+ /* helper: CSS-переменные капсулы */
+ setGlow(blur,alpha){cap.style.setProperty('--gb',blur+'px');cap.style.setProperty('--ga',alpha)},
+ setFrameAlpha(a){cap.style.setProperty('--fa',a)}
+};
+function syncColors(){
+ const f=v=>v.map(x=>Math.round(x*255)).join(',');
+ cap.style.setProperty('--cr',f(cur.c));cap.style.setProperty('--cr2',f(cur.c2));
+ ctx.state=state;ctx.bgVersion=bgVersion;
+}
+
+/* ---------- орб: WebGL шейдер «Стеклянный шторм» ---------- */
+const gl=orb.getContext('webgl2',{premultipliedAlpha:true,alpha:true,antialias:false,preserveDrawingBuffer:true});
+let orbProg=null;
+if(!gl){$('err').textContent+='WebGL2 недоступен\n'}
+else try{
+ let src=ORB_FRAG;
+ const rep=(a,b)=>{if(!src.includes(a))throw new Error('orb patch fail: '+a);src=src.replace(a,b)};
+ rep('float px=1./m;','float px=uK/m;');
+ rep('vec2 p=(gl_FragCoord.xy-.5*uRes)/m;','vec2 p=(gl_FragCoord.xy-.5*uRes)/m*uK;');
+ rep('float swirl=W(','float swirl=uSwirl+W(');
+ const PRE=`#version 300 es
+precision highp float;
+uniform vec2 uRes;uniform float uTime;uniform float uLevel;uniform float uLevelSlow;uniform vec4 uState;uniform vec3 uCol;uniform vec3 uCol2;uniform float uSeed;uniform float uK;uniform float uSwirl;
+out vec4 fragColor;
+`;
+ const VS=`#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`;
+ const comp=(s,t)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o};
+ const p=gl.createProgram();gl.attachShader(p,comp(VS,gl.VERTEX_SHADER));gl.attachShader(p,comp(PRE+src,gl.FRAGMENT_SHADER));gl.linkProgram(p);
+ if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
+ const u={};for(const n of ['uRes','uTime','uLevel','uLevelSlow','uState','uCol','uCol2','uSeed','uK','uSwirl'])u[n]=gl.getUniformLocation(p,n);
+ orbProg={p,u};
+}catch(e){console.error('orb shader: '+e.message)}
+let T=still?(+Q.get('t')||3):0,lv=.5,lvSlow=.5;
+function drawOrb(){
+ if(!orbProg)return;
+ gl.viewport(0,0,orb.width,orb.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+ gl.useProgram(orbProg.p);const u=orbProg.u;
+ gl.uniform2f(u.uRes,orb.width,orb.height);gl.uniform1f(u.uTime,T);gl.uniform1f(u.uLevel,lv);gl.uniform1f(u.uLevelSlow,lvSlow);
+ gl.uniform4fv(u.uState,cur.w);gl.uniform3fv(u.uCol,cur.c);gl.uniform3fv(u.uCol2,cur.c2);gl.uniform1f(u.uSeed,1.0);
+ gl.uniform1f(u.uK,.455);gl.uniform1f(u.uSwirl,ctx.orbSwirl||0);
+ gl.drawArrays(gl.TRIANGLES,0,3);
+}
+function simLevel(){
+ if(still)return .5;
+ if(state==='speaking')return .5+.35*Math.abs(Math.sin(T*5.3))*(.8+.2*Math.sin(T*13));
+ if(state==='listening')return .3+.25*Math.abs(Math.sin(T*2.7));
+ return .3+.15*Math.sin(T*3);
+}
+
+/* ---------- варианты ---------- */
+const VARS=(window.EOL_VARIANTS||[]).slice().sort((a,b)=>a.id<b.id?-1:1);
+let vi=Math.max(0,VARS.findIndex(v=>v.id===Q.get('v')));
+let inst=null;
+const PRIOR_STYLE=['opacity','transform','clip-path','filter','visibility','display'];
+function resetStyles(){
+ for(const el of [cap,glass,orb,txt]){el.removeAttribute('style')}
+ cap.style.removeProperty('--ga');
+ ctx.orbSwirl=0;
+}
+function unmount(){
+ if(inst){try{inst.destroy&&inst.destroy()}catch(e){console.error('destroy: '+e.message)}inst=null}
+ for(const el of [...stage.children]){if(el!==bgc&&el!==cap&&el.id!=='err')el.remove()}
+ resetStyles();
+}
+function mount(i){
+ unmount();vi=i;const V=VARS[i];if(!V)return;
+ snapState();syncColors();
+ try{inst=V.mount(ctx)}catch(e){console.error(V.id+' mount: '+e.message+'\n'+(e.stack||''));inst=null}
+ for(const b of $('vrow').children)b.classList.toggle('on',b.dataset.i==i);
+ $('note').innerHTML='<b>'+V.id.toUpperCase()+' · '+V.title+'.</b> '+V.desc+'<br><i>Qt:</i> '+V.qt+'<br><i>Цена:</i> '+V.cost+'<br><i>In/Out:</i> '+V.inMs+' / '+V.outMs+' мс';
+ apply();
+}
+
+/* ---------- проигрывание ---------- */
+let dir=Q.get('dir')==='out'?'out':'in',p=Q.has('p')?+Q.get('p'):1;
+let play=null,hold=null,loop=false,speed=1;
+function apply(){
+ if(!inst)return;
+ try{inst.renderAt(Math.max(0,Math.min(1,p)),dir,ctx)}catch(e){if(!apply.err){apply.err=1;console.error(VARS[vi].id+' renderAt: '+e.message+'\n'+(e.stack||''))}}
+ $('sl').value=Math.round(p*1000);$('pv').textContent=p.toFixed(2);$('bDir').textContent=dir;
+}
+function startPlay(d){dir=d;p=0;play={d,t0:performance.now()};hold=null}
+function stopAll(){play=null;hold=null;loop=false;$('bLoop').classList.remove('on')}
+let lastT=performance.now();
+function tick(now){
+ requestAnimationFrame(tick);
+ const dt=Math.min(.1,(now-lastT)/1000);lastT=now;T+=dt;
+ const S=ST[state],k=1-Math.exp(-dt*6);
+ for(let i=0;i<4;i++)cur.w[i]+=(S.w[i]-cur.w[i])*k;
+ for(let i=0;i<3;i++){cur.c[i]+=(S.c[i]-cur.c[i])*k;cur.c2[i]+=(S.c2[i]-cur.c2[i])*k}
+ const V=VARS[vi];
+ if(play&&V){
+  const dur=(play.d==='in'?V.inMs:V.outMs);const e=(now-play.t0)*speed/dur;
+  p=Math.min(1,e);
+  if(e>=1){const was=play.d;play=null;if(loop)hold={until:now+(was==='in'?900:600)/speed,next:was==='in'?'out':'in'}}
+ }else if(hold&&now>=hold.until){startPlay(hold.next)}
+ const raw=simLevel();lv+=(raw-lv)*(1-Math.exp(-dt*12));lvSlow+=(lv-lvSlow)*(1-Math.exp(-dt*1.5));
+ syncColors();apply();drawOrb();
+}
+/* детерминированный кадр для render.js */
+window.__frame=function(opt){
+ opt=opt||{};
+ if(opt.state&&ST[opt.state]){state=opt.state;setText()}
+ snapState();
+ if(opt.bg&&opt.bg!==bgMode){bgMode=opt.bg;drawBg()}
+ if(opt.variant!==undefined){const i=VARS.findIndex(v=>v.id===opt.variant);if(i>=0&&(i!==vi||!inst))mount(i)}
+ dir=opt.dir||dir;p=opt.p!==undefined?opt.p:p;
+ if(opt.t!==undefined)T=opt.t;
+ lv=lvSlow=.5;
+ syncColors();apply();drawOrb();
+ return {errors:window.__errors.slice()};
+};
+
+/* ---------- UI ---------- */
+VARS.forEach((v,i)=>{const b=document.createElement('button');b.textContent=v.id.toUpperCase()+' · '+v.title;b.dataset.i=i;b.onclick=()=>{stopAll();mount(i);startPlay('in');};$('vrow').appendChild(b)});
+for(const s of Object.keys(ST)){const b=document.createElement('button');b.textContent=ST[s].name;b.dataset.s=s;b.onclick=()=>{state=s;setText();for(const x of $('srow').children)x.classList.toggle('on',x.dataset.s===s)};if(s===state)b.className='on';$('srow').appendChild(b)}
+$('bIn').onclick=()=>{stopAll();startPlay('in')};
+$('bOut').onclick=()=>{stopAll();startPlay('out')};
+$('bLoop').onclick=()=>{if(loop){stopAll();return}loop=true;$('bLoop').classList.add('on');startPlay('in')};
+$('bSpd').onclick=()=>{speed=speed===1?.25:1;$('bSpd').textContent='Скорость '+(speed===1?'1×':'0.25×')};
+$('bBg').onclick=()=>{bgMode=bgMode==='dark'?'game':'dark';drawBg();$('bBg').textContent='Фон: '+(bgMode==='dark'?'тёмный':'игровой')};
+$('bDir').onclick=()=>{stopAll();dir=dir==='in'?'out':'in'};
+$('sl').oninput=e=>{stopAll();p=e.target.value/1000};
+$('bBg').textContent='Фон: '+(bgMode==='dark'?'тёмный':'игровой');
+function fit(){if(still)return;const s=Math.min(1,(innerWidth-24)/W);$('wrap').style.transform='scale('+s+')';$('wrap').style.height=(H*s)+'px';$('wrap').style.width=(W*s)+'px'}
+addEventListener('resize',fit);fit();
+
+if(VARS.length)mount(vi);
+if(still){
+ window.__ready=false;
+ requestAnimationFrame(()=>{syncColors();apply();drawOrb();requestAnimationFrame(()=>{window.__ready=true})});
+}else{
+ if(Q.has('v')&&!Q.has('p'))startPlay('in');
+ requestAnimationFrame(tick);
+ if(!VARS.length)window.__ready=true;
+}
+if(!still)window.__ready=true;
+</script>
+</body>
+</html>

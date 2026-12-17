@@ -1,0 +1,24 @@
+# Ядро
+numpy
+PyYAML
+requests
+sounddevice
+keyboard; sys_platform == "win32"
+onnx-asr
+onnxruntime
+huggingface_hub
+torch          # install.bat ставит CPU-сборку заранее: --index-url https://download.pytorch.org/whl/cpu
+num2words
+rapidfuzz
+# Инструменты
+psutil
+pycaw; sys_platform == "win32"
+comtypes; sys_platform == "win32"
+APScheduler
+# UI
+PySide6
+# Telegram
+pyperclip
+winsdk; sys_platform == "win32"
+# Тесты
+pytest
